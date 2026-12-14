@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install swiftformat
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v swiftformat >/dev/null 2>&1; then
+            brew install swiftformat
+          fi
+
+      - name: Run static lint and format checks
+        run: ./Scripts/lint.sh
+
+      - name: Build package
+        run: swift build
+
+      - name: Test package
+        run: swift test
+
+      - name: Build package for iOS and Mac Catalyst
+        run: |
+          xcodebuild -scheme SpringInterpolation -destination 'generic/platform=iOS' build
+          xcodebuild -scheme SpringInterpolation -destination 'generic/platform=macOS,variant=Mac Catalyst' build
+
+      - name: Build Example macOS apps
+        run: |
+          xcodebuild \
+            -workspace Example/SpringExample.xcworkspace \
+            -scheme SpringExample \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          xcodebuild \
+            -workspace Example/SpringExample.xcworkspace \
+            -scheme SpringTimingFunction \
+            -destination 'platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

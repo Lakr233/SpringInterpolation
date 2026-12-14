@@ -1,380 +1,167 @@
-//
-//  SpringDemoView.swift
-//  SpringTimingFunction
-//
-//  Created by qaq on 2/12/2025.
-//
-
 import AppKit
+import QuartzCore
 import SpringInterpolation
 
-// MARK: - Spring Demo View
-
 class SpringDemoView: NSView {
-    // MARK: - UI Components
+    static let presets: [(String, SpringTimingFunction)] = [
+        ("Interface", .interface), ("Drag", .drag), ("Gentle", .gentle), ("Bouncy", .bouncy), ("Stiff", .stiff),
+    ]
 
-    private let animatedBox = NSView()
-    private let curveView = SpringCurveView()
+    let box = NSView()
+    let curve = SpringCurveView()
+    lazy var damping = NSSlider(value: 0.75, minValue: 0.1, maxValue: 2, target: self, action: #selector(sync))
+    lazy var duration = NSSlider(value: 0.5, minValue: 0.1, maxValue: 2, target: self, action: #selector(sync))
+    let dampText = NSTextField(labelWithString: "")
+    let durText = NSTextField(labelWithString: "")
+    let popup = NSPopUpButton()
+    let stack = NSStackView()
 
-    private let dampingSlider = NSSlider()
-    private let durationSlider = NSSlider()
+    var link: CADisplayLink?
+    var started: CFTimeInterval = 0
+    var reversed = false
+    var span: (CGFloat, CGFloat) {
+        reversed ? (max(50, bounds.width - 70), 50) : (50, max(50, bounds.width - 70))
+    }
 
-    private let dampingLabel = NSTextField(labelWithString: "Damping Ratio: 0.75")
-    private let durationLabel = NSTextField(labelWithString: "Duration: 0.5s")
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let bg: [(NSView, NSColor, CGFloat)] = [(self, .windowBackgroundColor, 0), (box, .systemBlue, 8), (curve, .controlBackgroundColor, 8)]
+        for (v, c, r) in bg {
+            v.wantsLayer = true
+            v.layer?.backgroundColor = c.cgColor
+            v.layer?.cornerRadius = r
+        }
+        curve.layer?.borderWidth = 1
+        curve.layer?.borderColor = NSColor.separatorColor.cgColor
 
-    private let animateButton = NSButton(title: "Animate", target: nil, action: nil)
-    private let resetButton = NSButton(title: "Reset", target: nil, action: nil)
+        popup.addItems(withTitles: Self.presets.map(\.0))
+        popup.target = self
+        popup.action = #selector(pick)
 
-    private let presetPopup = NSPopUpButton()
-
-    // MARK: - State
-
-    private var currentTiming = SpringTimingFunction.interface
-    private var displayLink: CVDisplayLink?
-    private var animationStartTime: CFTimeInterval = 0
-    private var isAnimating = false
-    private var animationFromX: CGFloat = 50
-    private var animationToX: CGFloat = 0
-
-    // MARK: - Initialization
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        setupUI()
-        setupDisplayLink()
+        let btns = NSStackView(views: [
+            NSButton(title: "Animate", target: self, action: #selector(start)),
+            NSButton(title: "Reset", target: self, action: #selector(reset)),
+        ])
+        btns.spacing = 12
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        ([popup, dampText, damping, durText, duration, btns] as [NSView]).forEach(stack.addArrangedSubview)
+        [dampText, durText].forEach { stack.setCustomSpacing(4, after: $0) }
+        let w: (NSView, CGFloat) -> NSLayoutConstraint = { $0.widthAnchor.constraint(equalToConstant: $1) }
+        NSLayoutConstraint.activate(
+            [w(popup, 150)]
+                + btns.arrangedSubviews.map { w($0, 100) }
+                + [damping, duration].map { $0.widthAnchor.constraint(equalTo: stack.widthAnchor) },
+        )
+        [box, curve, stack].forEach(addSubview)
+        sync()
     }
 
     @available(*, unavailable)
     required init?(coder _: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+        fatalError()
     }
 
-    deinit {
-        stopDisplayLink()
+    override func viewWillMove(toWindow window: NSWindow?) {
+        super.viewWillMove(toWindow: window)
+        guard window == nil else { return }
+        stop()
     }
-
-    // MARK: - Setup
-
-    private func setupUI() {
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-
-        // Animated box
-        animatedBox.wantsLayer = true
-        animatedBox.layer?.backgroundColor = NSColor.systemBlue.cgColor
-        animatedBox.layer?.cornerRadius = 8
-        addSubview(animatedBox)
-
-        // Curve view
-        curveView.wantsLayer = true
-        curveView.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
-        curveView.layer?.cornerRadius = 8
-        curveView.layer?.borderWidth = 1
-        curveView.layer?.borderColor = NSColor.separatorColor.cgColor
-        addSubview(curveView)
-
-        // Sliders
-        setupSlider(dampingSlider, min: 0.1, max: 2.0, value: 0.75)
-        setupSlider(durationSlider, min: 0.1, max: 2.0, value: 0.5)
-
-        dampingSlider.target = self
-        dampingSlider.action = #selector(sliderChanged)
-        durationSlider.target = self
-        durationSlider.action = #selector(sliderChanged)
-
-        addSubview(dampingSlider)
-        addSubview(durationSlider)
-        addSubview(dampingLabel)
-        addSubview(durationLabel)
-
-        // Buttons
-        animateButton.bezelStyle = .rounded
-        animateButton.target = self
-        animateButton.action = #selector(animatePressed)
-        addSubview(animateButton)
-
-        resetButton.bezelStyle = .rounded
-        resetButton.target = self
-        resetButton.action = #selector(resetPressed)
-        addSubview(resetButton)
-
-        // Preset popup
-        presetPopup.addItems(withTitles: ["Interface", "Drag", "Gentle", "Bouncy", "Stiff"])
-        presetPopup.target = self
-        presetPopup.action = #selector(presetChanged)
-        addSubview(presetPopup)
-
-        updateTimingFunction()
-    }
-
-    private func setupSlider(_ slider: NSSlider, min: Double, max: Double, value: Double) {
-        slider.minValue = min
-        slider.maxValue = max
-        slider.doubleValue = value
-        slider.isContinuous = true
-    }
-
-    private func setupDisplayLink() {
-        CVDisplayLinkCreateWithActiveCGDisplays(&displayLink)
-        guard let displayLink else { return }
-
-        let callback: CVDisplayLinkOutputCallback = { _, _, _, _, _, userInfo in
-            let view = Unmanaged<SpringDemoView>.fromOpaque(userInfo!).takeUnretainedValue()
-            DispatchQueue.main.async {
-                view.updateAnimation()
-            }
-            return kCVReturnSuccess
-        }
-
-        CVDisplayLinkSetOutputCallback(displayLink, callback, Unmanaged.passUnretained(self).toOpaque())
-    }
-
-    private func stopDisplayLink() {
-        guard let displayLink else { return }
-        CVDisplayLinkStop(displayLink)
-    }
-
-    // MARK: - Layout
 
     override func layout() {
         super.layout()
-
-        let padding: CGFloat = 20
-        let sliderHeight: CGFloat = 22
-        let labelHeight: CGFloat = 17
-        let buttonHeight: CGFloat = 32
-        let spacing: CGFloat = 12
-
-        // Curve view (top half)
-        let curveHeight = bounds.height * 0.4
-        curveView.frame = NSRect(
-            x: padding,
-            y: bounds.height - padding - curveHeight,
-            width: bounds.width - padding * 2,
-            height: curveHeight,
-        )
-
-        // Animation area
-        let animationAreaTop = curveView.frame.minY - padding
-        let animationAreaHeight: CGFloat = 80
-        let boxSize: CGFloat = 50
-
-        animatedBox.frame = NSRect(
-            x: animationFromX,
-            y: animationAreaTop - animationAreaHeight / 2 - boxSize / 2,
-            width: boxSize,
-            height: boxSize,
-        )
-
-        animationToX = bounds.width - padding - boxSize
-
-        // Controls area
-        var y = animatedBox.frame.minY - padding * 2
-
-        // Preset popup
-        y -= buttonHeight
-        presetPopup.frame = NSRect(x: padding, y: y, width: 150, height: buttonHeight)
-
-        // Damping
-        y -= spacing + labelHeight
-        dampingLabel.frame = NSRect(x: padding, y: y, width: 200, height: labelHeight)
-        y -= sliderHeight
-        dampingSlider.frame = NSRect(x: padding, y: y, width: bounds.width - padding * 2, height: sliderHeight)
-
-        // Duration
-        y -= spacing + labelHeight
-        durationLabel.frame = NSRect(x: padding, y: y, width: 200, height: labelHeight)
-        y -= sliderHeight
-        durationSlider.frame = NSRect(x: padding, y: y, width: bounds.width - padding * 2, height: sliderHeight)
-
-        // Buttons
-        y -= spacing + buttonHeight
-        let buttonWidth: CGFloat = 100
-        animateButton.frame = NSRect(x: padding, y: y, width: buttonWidth, height: buttonHeight)
-        resetButton.frame = NSRect(x: padding + buttonWidth + spacing, y: y, width: buttonWidth, height: buttonHeight)
+        let p: CGFloat = 20, w = max(0, bounds.width - p * 2), h = bounds.height * 0.4
+        curve.frame = .init(x: p, y: bounds.height - p - h, width: w, height: h)
+        box.frame = .init(x: link == nil ? span.0 : box.frame.origin.x, y: curve.frame.minY - 85, width: 50, height: 50)
+        stack.frame = .init(x: p, y: p, width: w, height: max(0, box.frame.minY - p * 3))
     }
 
-    // MARK: - Actions
-
-    @objc private func sliderChanged(_: NSSlider) {
-        updateTimingFunction()
-        updateLabels()
+    @objc func sync() {
+        let d = damping.doubleValue, t = duration.doubleValue
+        curve.timing = .init(dampingRatio: d, duration: t)
+        curve.needsDisplay = true
+        dampText.stringValue = String(format: "Damping Ratio: %.2f", d)
+        durText.stringValue = String(format: "Duration: %.2fs", t)
     }
 
-    @objc private func presetChanged(_: NSPopUpButton) {
-        let presets: [SpringTimingFunction] = [.interface, .drag, .gentle, .bouncy, .stiff]
-        let preset = presets[presetPopup.indexOfSelectedItem]
-
-        dampingSlider.doubleValue = preset.configuration.dampingRatio
-        durationSlider.doubleValue = preset.duration
-
-        updateTimingFunction()
-        updateLabels()
+    @objc func pick() {
+        let i = popup.indexOfSelectedItem
+        guard Self.presets.indices.contains(i) else { return }
+        let p = Self.presets[i].1
+        damping.doubleValue = p.configuration.dampingRatio
+        duration.doubleValue = p.duration
+        sync()
     }
 
-    @objc private func animatePressed(_: NSButton) {
-        startAnimation()
-    }
-
-    @objc private func resetPressed(_: NSButton) {
-        stopDisplayLink()
-        isAnimating = false
-        animatedBox.frame.origin.x = animationFromX
-    }
-
-    // MARK: - Animation
-
-    private func updateTimingFunction() {
-        currentTiming = SpringTimingFunction(
-            dampingRatio: dampingSlider.doubleValue,
-            duration: durationSlider.doubleValue,
-        )
-        curveView.timingFunction = currentTiming
-        curveView.needsDisplay = true
-    }
-
-    private func updateLabels() {
-        dampingLabel.stringValue = String(format: "Damping Ratio: %.2f", dampingSlider.doubleValue)
-        durationLabel.stringValue = String(format: "Duration: %.2fs", durationSlider.doubleValue)
-    }
-
-    private func startAnimation() {
-        guard !isAnimating else { return }
-
-        isAnimating = true
-        animationStartTime = CACurrentMediaTime()
-
-        // Toggle direction
-        let currentX = animatedBox.frame.origin.x
-        if abs(currentX - animationFromX) < 1 {
-            // At start, animate to end
-        } else {
-            // Swap
-            swap(&animationFromX, &animationToX)
+    @objc func start() {
+        guard link == nil else { return }
+        started = CACurrentMediaTime()
+        if abs(box.frame.origin.x - span.0) >= 1 {
+            reversed.toggle()
         }
-
-        if let displayLink {
-            CVDisplayLinkStart(displayLink)
-        }
+        link = displayLink(target: self, selector: #selector(tick))
+        link?.add(to: .main, forMode: .common)
     }
 
-    private func updateAnimation() {
-        guard isAnimating else { return }
+    @objc func reset() {
+        stop()
+        box.frame.origin.x = span.0
+    }
 
-        let elapsed = CACurrentMediaTime() - animationStartTime
-        let fraction = min(1.0, elapsed / currentTiming.duration)
-        let springValue = currentTiming.value(at: fraction)
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
 
-        let newX = animationFromX + (animationToX - animationFromX) * CGFloat(springValue)
-        animatedBox.frame.origin.x = newX
-
-        curveView.currentProgress = fraction
-        curveView.needsDisplay = true
-
-        if fraction >= 1.0 {
-            isAnimating = false
-            stopDisplayLink()
-            swap(&animationFromX, &animationToX)
-        }
+    @objc func tick(_: CADisplayLink) {
+        guard link != nil else { return }
+        let t = min(1, (CACurrentMediaTime() - started) / curve.timing.duration), (a, b) = span
+        box.frame.origin.x = a + (b - a) * CGFloat(curve.timing.value(at: t))
+        curve.progress = t
+        curve.needsDisplay = true
+        guard t >= 1 else { return }
+        stop()
+        reversed.toggle()
     }
 }
 
-// MARK: - Spring Curve View
-
 class SpringCurveView: NSView {
-    var timingFunction: SpringTimingFunction = .interface
-    var currentProgress: Double = 0
+    var timing: SpringTimingFunction = .interface
+    var progress: Double = 0
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-
-        let padding: CGFloat = 30
-        let graphRect = bounds.insetBy(dx: padding, dy: padding)
-        let maxYValue: CGFloat = 2.0
-
-        // Draw grid
-        context.setStrokeColor(NSColor.separatorColor.cgColor)
-        context.setLineWidth(0.5)
-
-        for i in 0 ... 10 {
-            let x = graphRect.minX + graphRect.width * CGFloat(i) / 10
-            context.move(to: CGPoint(x: x, y: graphRect.minY))
-            context.addLine(to: CGPoint(x: x, y: graphRect.maxY))
-
-            let y = graphRect.minY + graphRect.height * CGFloat(i) / 10
-            context.move(to: CGPoint(x: graphRect.minX, y: y))
-            context.addLine(to: CGPoint(x: graphRect.maxX, y: y))
+    override func draw(_ rect: NSRect) {
+        super.draw(rect)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let r = bounds.insetBy(dx: 30, dy: 30)
+        guard !r.isEmpty else { return }
+        let pt: (Double, Double) -> CGPoint = { .init(x: r.minX + r.width * CGFloat($0), y: r.minY + r.height * CGFloat($1) / 2) }
+        func stroke(_ c: NSColor, _ pts: [CGPoint], width: CGFloat = 1, dash: [CGFloat] = []) {
+            ctx.setStrokeColor(c.cgColor)
+            ctx.setLineWidth(width)
+            ctx.setLineDash(phase: 0, lengths: dash)
+            ctx.strokeLineSegments(between: pts)
         }
-        context.strokePath()
-
-        // Draw axes
-        context.setStrokeColor(NSColor.labelColor.cgColor)
-        context.setLineWidth(1)
-        context.move(to: CGPoint(x: graphRect.minX, y: graphRect.minY))
-        context.addLine(to: CGPoint(x: graphRect.maxX, y: graphRect.minY))
-        context.move(to: CGPoint(x: graphRect.minX, y: graphRect.minY))
-        context.addLine(to: CGPoint(x: graphRect.minX, y: graphRect.maxY))
-        context.strokePath()
-
-        // Draw spring curve
-        context.setStrokeColor(NSColor.systemBlue.cgColor)
-        context.setLineWidth(2)
-
-        let steps = 200
-        for i in 0 ... steps {
-            let fraction = Double(i) / Double(steps)
-            let value = timingFunction.value(at: fraction)
-
-            let x = graphRect.minX + graphRect.width * CGFloat(fraction)
-            let y = graphRect.minY + graphRect.height * CGFloat(value) / maxYValue
-
-            if i == 0 {
-                context.move(to: CGPoint(x: x, y: y))
-            } else {
-                context.addLine(to: CGPoint(x: x, y: y))
-            }
+        stroke(.separatorColor, (0 ... 10).map { Double($0) / 10 }.flatMap { [pt($0, 0), pt($0, 2), pt(0, $0 * 2), pt(1, $0 * 2)] }, width: 0.5)
+        stroke(.labelColor, [pt(0, 0), pt(1, 0), pt(0, 0), pt(0, 2)])
+        ctx.setStrokeColor(NSColor.systemBlue.cgColor)
+        ctx.setLineWidth(2)
+        ctx.addLines(between: (0 ... 200).map { Double($0) / 200 }.map { pt($0, timing.value(at: $0)) })
+        ctx.strokePath()
+        stroke(.systemGray.withAlphaComponent(0.5), [pt(0, 0), pt(1, 1)], dash: [4, 4])
+        stroke(.systemRed.withAlphaComponent(0.3), [pt(0, 1), pt(1, 1)])
+        if progress > 0, progress < 1 {
+            let p = pt(progress, timing.value(at: progress))
+            ctx.setFillColor(NSColor.systemRed.cgColor)
+            ctx.fillEllipse(in: .init(x: p.x - 5, y: p.y - 5, width: 10, height: 10))
         }
-        context.strokePath()
-
-        // Draw linear reference
-        context.setStrokeColor(NSColor.systemGray.withAlphaComponent(0.5).cgColor)
-        context.setLineWidth(1)
-        context.setLineDash(phase: 0, lengths: [4, 4])
-        context.move(to: CGPoint(x: graphRect.minX, y: graphRect.minY))
-        let refY = graphRect.minY + graphRect.height * (1.0 / maxYValue)
-        context.addLine(to: CGPoint(x: graphRect.maxX, y: refY))
-        context.strokePath()
-        context.setLineDash(phase: 0, lengths: [])
-
-        // Draw 1.0 line
-        context.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.3).cgColor)
-        context.setLineWidth(1)
-        context.move(to: CGPoint(x: graphRect.minX, y: refY))
-        context.addLine(to: CGPoint(x: graphRect.maxX, y: refY))
-        context.strokePath()
-
-        // Draw current progress indicator
-        if currentProgress > 0, currentProgress < 1 {
-            let value = timingFunction.value(at: currentProgress)
-            let x = graphRect.minX + graphRect.width * CGFloat(currentProgress)
-            let y = graphRect.minY + graphRect.height * CGFloat(value) / maxYValue
-
-            context.setFillColor(NSColor.systemRed.cgColor)
-            context.fillEllipse(in: CGRect(x: x - 5, y: y - 5, width: 10, height: 10))
+        let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor]
+        for (s, x, y) in [
+            ("0", r.minX - 10, r.minY - 15), ("1", r.minX - 10, r.midY - 5),
+            ("2", r.minX - 10, r.maxY - 5), ("Time", r.maxX - 20, r.minY - 15),
+            ("Value", r.minX + 5, r.maxY + 5),
+        ] {
+            s.draw(at: .init(x: x, y: y), withAttributes: a)
         }
-
-        // Draw labels
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 10),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]
-
-        "0".draw(at: CGPoint(x: graphRect.minX - 10, y: graphRect.minY - 15), withAttributes: attributes)
-        "1".draw(at: CGPoint(x: graphRect.minX - 10, y: refY - 5), withAttributes: attributes)
-        "2".draw(at: CGPoint(x: graphRect.minX - 10, y: graphRect.maxY - 5), withAttributes: attributes)
-        "Time".draw(at: CGPoint(x: graphRect.maxX - 20, y: graphRect.minY - 15), withAttributes: attributes)
-        "Value".draw(at: CGPoint(x: graphRect.minX + 5, y: graphRect.maxY + 5), withAttributes: attributes)
     }
 }
