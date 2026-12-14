@@ -19,5 +19,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "SpringInterpolation"),
+        .testTarget(
+            name: "SpringInterpolationTests",
+            dependencies: ["SpringInterpolation"],
+        ),
     ],
 )

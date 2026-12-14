@@ -1,10 +1,3 @@
-//
-//  SpringExampleApp.swift
-//  SpringExample
-//
-//  Created by QAQ on 2023/12/3.
-//
-
 import SwiftUI
 
 @main

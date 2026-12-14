@@ -1,10 +1,3 @@
-//
-//  ContentView.swift
-//  SpringExample
-//
-//  Created by QAQ on 2023/12/3.
-//
-
 import Combine
 import SpringInterpolation
 import SwiftUI
@@ -12,252 +5,92 @@ import SwiftUI
 let ball: Double = 16
 
 struct ContentView: View {
-    @State var target: CGPoint = .zero
-    @State var offset: CGPoint = .zero
-
-    @State var springEngine: SpringInterpolation2D = .init()
-    @State var lastUpdate: Date = .init()
+    @State var spring = SpringInterpolation2D()
+    @State var last = Date()
     let timer = Timer.publish(every: 0.01, on: .main, in: .common).autoconnect()
 
-    @AppStorage("dampingRatio")
-    var dampingRatio: Double = SpringInterpolation.Configuration.defaultDampingRatio
-    @AppStorage("angularFrequency")
-    var angularFrequency: Double = SpringInterpolation.Configuration.defaultAngularFrequency
-
-    @AppStorage("stopWhenHitTarget")
-    var stopWhenHitTarget: Bool = false
+    @AppStorage("dampingRatio") var damping = SpringInterpolation.Configuration.defaultDampingRatio
+    @AppStorage("angularFrequency") var freq = SpringInterpolation.Configuration.defaultAngularFrequency
+    @AppStorage("stopWhenHitTarget") var stop = false
 
     var body: some View {
         VStack(spacing: 0) {
             Text("Spring Interpolation Engine 2D")
-                .font(.system(.headline, design: .rounded, weight: .semibold))
-                .padding()
+                .font(.system(.headline, design: .rounded, weight: .semibold)).padding()
             Divider()
             panel.padding()
             Divider()
-            control.padding()
+            VStack(alignment: .leading, spacing: 8) {
+                Slider(value: $damping, in: 0.00001 ... 1, step: 0.1) { Text("Damping Ratio \(damping, specifier: "%.2f")").frame(width: 200, alignment: .leading) }
+                Slider(value: $freq, in: 0.00001 ... 10, step: 0.25) { Text("Angular Frequency \(freq, specifier: "%.2f")").frame(width: 200, alignment: .leading) }
+                Toggle("Stop When Hit Target", isOn: $stop)
+            }
+            .padding()
             Divider()
-            runtimeDiag.padding()
+            HStack {
+                diag("x", spring.x)
+                Spacer().padding(.horizontal)
+                diag("y", spring.y)
+            }
+            .padding()
         }
+        .font(.system(.footnote, design: .monospaced))
         .ignoresSafeArea()
-        .onAppear { updateConfig() }
-        .onChange(of: dampingRatio) { _, _ in
-            updateConfig()
+        .onChange(of: [damping, freq, stop ? 1.0 : 0.0], initial: true) {
+            spring.setConfig(.init(angularFrequency: freq, dampingRatio: damping, threshold: 0.00001, stopWhenHitTarget: stop))
         }
-        .onChange(of: angularFrequency) { _, _ in
-            updateConfig()
-        }
-        .onReceive(timer) { _ in
-            defer { lastUpdate = .init() }
-            springEngine.setTarget(.init(x: target.x, y: target.y))
-            let ret = springEngine.update(withDeltaTime: -lastUpdate.timeIntervalSinceNow)
-            offset = .init(x: ret.x, y: ret.y)
+        .onReceive(timer) { now in
+            spring.update(withDeltaTime: now.timeIntervalSince(last))
+            last = now
         }
     }
 
     var panel: some View {
-        GeometryReader { r in
+        let pos = CGPoint(x: spring.x.value, y: spring.y.value), dst = CGPoint(x: spring.x.context.targetPos, y: spring.y.context.targetPos)
+        let a = spring.deformationMagnitude, v = spring.velocity
+        return GeometryReader { r in
             ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .opacity(0)
-                    .onChange(of: r.size) { _, newValue in
-                        let x = newValue.width / 2 - ball / 2
-                        let y = newValue.height / 2 - ball / 2
-                        springEngine.setCurrent(.init(x: x, y: y))
-                        let point = CGPoint(x: x, y: y)
-                        target = point
-                        offset = point
-                    }
-
-                Path { path in
-                    path.move(to: offset)
-                    path.addLine(to: target)
+                Color.clear.onChange(of: r.size, initial: true) { _, s in
+                    let c = SpringInterpolation2D.Vec2D(x: s.width / 2 - ball / 2, y: s.height / 2 - ball / 2)
+                    spring.setCurrent(c)
+                    spring.setTarget(c)
                 }
-                .stroke(
-                    .green.opacity(0.25),
-                    lineWidth: CGFloat(max(1, deformationVisualState.amount * 18)),
-                )
-
-                Circle()
-                    .frame(width: ball, height: ball)
-                    .foregroundStyle(.red.opacity(0.5))
-                    .offset(x: target.x, y: target.y)
-
-                Circle()
-                    .frame(width: ball, height: ball)
-                    .foregroundStyle(.green.opacity(0.6))
-                    .scaleEffect(
-                        x: deformationVisualState.scaleX,
-                        y: deformationVisualState.scaleY,
-                        anchor: .center,
-                    )
-                    .rotationEffect(deformationVisualState.angle)
-                    .offset(x: offset.x, y: offset.y)
-                    .shadow(
-                        color: .green.opacity(0.35),
-                        radius: max(2, deformationVisualState.amount * 16),
-                        x: 0,
-                        y: deformationVisualState.amount * 8,
-                    )
-
-                Text("deformation \(deformationVisualState.amount, specifier: "%.3f")")
+                Path { $0.addLines([pos, dst]) }.stroke(.green.opacity(0.25), lineWidth: max(1, a * 18))
+                Circle().frame(width: ball, height: ball).foregroundStyle(.red.opacity(0.5)).offset(x: dst.x, y: dst.y)
+                Circle().frame(width: ball, height: ball).foregroundStyle(.green.opacity(0.6))
+                    .scaleEffect(x: 1 + a * 0.85, y: max(0.55, 1 - a * 0.65))
+                    .rotationEffect(hypot(v.x, v.y) > 0.0001 ? .radians(atan2(v.y, v.x)) : .zero)
+                    .offset(x: pos.x, y: pos.y)
+                    .shadow(color: .green.opacity(0.35), radius: max(2, a * 16), y: a * 8)
+                Text("deformation \(a, specifier: "%.3f")")
                     .font(.system(.footnote, design: .rounded, weight: .semibold))
-                    .padding(8)
-                    .background(.thinMaterial, in: Capsule())
-                    .padding()
-                    .allowsHitTesting(false)
+                    .padding(8).background(.thinMaterial, in: Capsule())
+                    .padding().allowsHitTesting(false)
             }
             .contentShape(Rectangle())
-            .highPriorityGesture(DragGesture()
-                .onChanged { gesture in
-                    target = .init(x: gesture.location.x - ball / 2, y: gesture.location.y - ball / 2)
-                })
+            .highPriorityGesture(DragGesture().onChanged {
+                spring.setTarget(.init(x: $0.location.x - ball / 2, y: $0.location.y - ball / 2))
+            })
         }
     }
 
-    var control: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 8) {
-                Slider(value: $dampingRatio, in: 0.00001 ... 1, step: 0.1) {
-                    Text("Damping Ratio \(dampingRatio, specifier: "%.2f")")
-                        .frame(width: 200, alignment: .leading)
-                } onEditingChanged: { _ in }
-                Slider(value: $angularFrequency, in: 0.00001 ... 10, step: 0.25) {
-                    Text("Angular Frequency \(angularFrequency, specifier: "%.2f")")
-                        .frame(width: 200, alignment: .leading)
-                } onEditingChanged: { _ in }
-                Toggle("Stop When Hit Target", isOn: $stopWhenHitTarget)
-            }
-        }
-        .font(.system(.footnote, design: .monospaced, weight: .regular))
-    }
-
-    var runtimeDiag: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
+    func diag(_ p: String, _ s: SpringInterpolation) -> some View {
+        let c = s.context, f: (Int, Double) -> String = { String(format: "%.\($0)f", $1) }
+        let rows = [
+            ("pos", f(2, c.currentPos)), ("vel", f(2, c.currentVel)),
+            ("acc", f(3, c.currentAcceleration)), ("velDiff", f(3, c.velocityDelta)),
+            ("accDiff", f(3, c.accelerationDelta)), ("def", f(3, s.deformation)),
+            ("target", f(2, c.targetPos)), ("threshold", f(5, s.config.threshold)),
+            ("completed", s.completed ? "YES" : "NO"),
+        ]
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(rows, id: \.0) { k, v in
                 HStack {
-                    Text("x.pos")
+                    Text("\(p).\(k)")
                     Spacer()
-                    Text("\(springEngine.x.context.currentPos, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("x.vel")
-                    Spacer()
-                    Text("\(springEngine.x.context.currentVel, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("x.acc")
-                    Spacer()
-                    Text("\(springEngine.x.context.currentAcceleration, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("x.velDiff")
-                    Spacer()
-                    Text("\(springEngine.x.context.velocityDelta, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("x.accDiff")
-                    Spacer()
-                    Text("\(springEngine.x.context.accelerationDelta, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("x.def")
-                    Spacer()
-                    Text("\(springEngine.x.deformation, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("x.target")
-                    Spacer()
-                    Text("\(springEngine.x.context.targetPos, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("x.threshold")
-                    Spacer()
-                    Text("\(springEngine.x.config.threshold, specifier: "%.5f")")
-                }
-                HStack {
-                    Text("x.completed")
-                    Spacer()
-                    Text("\(springEngine.x.completed ? "YES" : "NO")")
-                }
-            }
-            Spacer().padding(.horizontal)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("y.pos")
-                    Spacer()
-                    Text("\(springEngine.y.context.currentPos, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("y.vel")
-                    Spacer()
-                    Text("\(springEngine.y.context.currentVel, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("y.acc")
-                    Spacer()
-                    Text("\(springEngine.y.context.currentAcceleration, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("y.velDiff")
-                    Spacer()
-                    Text("\(springEngine.y.context.velocityDelta, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("y.accDiff")
-                    Spacer()
-                    Text("\(springEngine.y.context.accelerationDelta, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("y.def")
-                    Spacer()
-                    Text("\(springEngine.y.deformation, specifier: "%.3f")")
-                }
-                HStack {
-                    Text("y.target")
-                    Spacer()
-                    Text("\(springEngine.y.context.targetPos, specifier: "%.2f")")
-                }
-                HStack {
-                    Text("y.threshold")
-                    Spacer()
-                    Text("\(springEngine.y.config.threshold, specifier: "%.5f")")
-                }
-                HStack {
-                    Text("y.completed")
-                    Spacer()
-                    Text("\(springEngine.y.completed ? "YES" : "NO")")
+                    Text(v)
                 }
             }
         }
-        .font(.system(.footnote, design: .monospaced, weight: .regular))
-    }
-
-    func updateConfig() {
-        springEngine.setConfig(.init(
-            angularFrequency: angularFrequency,
-            dampingRatio: dampingRatio,
-            threshold: 0.00001,
-            stopWhenHitTarget: stopWhenHitTarget,
-        ))
-    }
-
-    var deformationVisualState: (scaleX: CGFloat, scaleY: CGFloat, angle: Angle, amount: Double) {
-        let amount = springEngine.deformationMagnitude
-        let velocity = springEngine.velocity
-        let stretch = 1 + amount * 0.85
-        let squash = max(0.55, 1 - amount * 0.65)
-        return (
-            scaleX: CGFloat(stretch),
-            scaleY: CGFloat(squash),
-            angle: velocityAngle(for: velocity),
-            amount: amount,
-        )
-    }
-
-    func velocityAngle(for velocity: SpringInterpolation2D.Vec2D) -> Angle {
-        let magnitude = hypot(velocity.x, velocity.y)
-        guard magnitude > 0.0001 else { return .zero }
-        return .radians(atan2(velocity.y, velocity.x))
     }
 }
